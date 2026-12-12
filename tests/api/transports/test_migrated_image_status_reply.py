@@ -184,6 +184,75 @@ def test_a_running_frame_names_no_image() -> None:
     assert status_reply_images(_frame("iFxMud", FIXTURE["ifx_running"]), _request()) == []
 
 
+def test_the_url_a_record_repeats_is_read_once_with_its_ids_and_size() -> None:
+    """Measured 2026-12-12 on an affected account (#1955): the finished record names its
+    own /asb/ URL three times — its image slot, the media entry's and that entry's fife
+    list — so a per-occurrence lookup logged `migrated.image_status_url_without_ids`
+    twice for a run whose ids were there, and read the size, which sits after the last
+    occurrence, as 0x0.
+    """
+    from structlog.testing import capture_logs
+
+    with capture_logs() as logs:
+        images = status_reply_images(_frame("iFxMud", FIXTURE["ifx_done_repeated_url"]), _request())
+
+    assert [(i.media_name, i.workflow_id, i.dimensions) for i in images] == [
+        (MEDIA, WORKFLOW, (1376, 768))
+    ]
+    assert "migrated.image_status_url_without_ids" not in [e["event"] for e in logs]
+
+
+def _measured_record(workflow: str, media: str, url: str, dims: tuple[int, int]) -> list[Any]:
+    """One finished record in the layout of the live done frame: the id triple at the head,
+    the record's own /asb/ URL in its image slot and in the media entry, the pixel size
+    after the media entry, then the URL once more in that entry's fife list."""
+    return [
+        workflow,
+        PROJECT,
+        media,
+        None,
+        None,
+        [[1797039619, 751667000]],
+        [3],
+        1,
+        url,
+        None,
+        None,
+        383247,
+        [
+            [None, 1, "a blue cup", None, url, 3, "image/jpeg"],
+            None,
+            list(dims),
+            None,
+            None,
+            [url],
+        ],
+    ]
+
+
+def test_two_repeated_url_records_keep_their_own_ids_and_size() -> None:
+    """The boundary between records is the next record's first URL, so a two-image run
+    reads two images with their own ids and sizes (measured 2026-12-12, -n 2, #1955)."""
+    from structlog.testing import capture_logs
+
+    second = ASB + "2"
+    body = [
+        [
+            _measured_record(WORKFLOW, MEDIA, ASB, (1376, 768)),
+            _measured_record(OTHER, SECOND, second, (1024, 1024)),
+        ]
+    ]
+
+    with capture_logs() as logs:
+        images = status_reply_images(_frame("iFxMud", body), _request(count=2))
+
+    assert [(i.media_name, i.workflow_id, i.dimensions) for i in images] == [
+        (MEDIA, WORKFLOW, (1376, 768)),
+        (SECOND, OTHER, (1024, 1024)),
+    ]
+    assert "migrated.image_status_url_without_ids" not in [e["event"] for e in logs]
+
+
 def _z9_reply(*ids: str) -> tuple[str, str]:
     return (_batch_url("Z9cAtf"), _frame("Z9cAtf", [[list(ids), 1]]))
 

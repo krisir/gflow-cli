@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `iFxMud` image status reply is read once per image when a record names its own
+  `/asb/` URL more than once ([#1955](https://github.com/ffroliva/gflow-cli/issues/1955)).**
+  A finished record names that URL three times — its image slot, the media entry beside it and
+  that entry's fife list — so the per-occurrence lookup logged
+  `migrated.image_status_url_without_ids` for repeats that had their ids at the head of the
+  record, and reported the image's `dimensions` as 0x0 because the pixel size sits after the
+  last occurrence. Measured on flow.google.com, `image t2i` nano2 16:9, `-n 2`.
+
 ## [0.117.0] — 2026-12-10
 
 ### Added

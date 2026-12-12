@@ -438,9 +438,17 @@ def _status_frame_images(
     A running record carries no signed URL. A finished one carries a signed
     ``lh3.googleusercontent.com/asb/<token>`` URL, its ``[workflow, project, media]`` ids
     before it and its pixel size after it. The frame is read as text rather than by slot
-    index: its layout was reported by one contributor's capture and is not measured here.
-    Each URL takes the last id triple between the previous URL and itself, and the first
-    size between itself and the next URL, so an earlier record cannot lend it its ids.
+    index: the slots differ per record and per frontend build (the contributor's capture
+    for #1956 had this shape too).
+    Each URL takes the last id triple between the previous image and itself, and the first
+    size between itself and the next image, so an earlier record cannot lend it its ids.
+
+    One finished record names its own ``/asb/`` URL three times — its image slot, the
+    media entry beside it, and that entry's fife list — with the pixel size after the
+    *last* of them (measured 2026-12-12 on this account, nano2 16:9, #1955). Only the
+    first occurrence of each distinct URL is an image of its own, so the repeats are the
+    same image rather than records without ids, and the size is still the one belonging
+    to it.
     """
     text = json.dumps(payload)
     triples = [(m.start(), m.groups()) for m in _ID_TRIPLE.finditer(text)]
@@ -450,11 +458,16 @@ def _status_frame_images(
         if _MIN_SIDE <= int(m[1]) <= _MAX_SIDE and _MIN_SIDE <= int(m[2]) <= _MAX_SIDE
     ]
     found: dict[str, tuple[GeneratedImage, str]] = {}
-    urls = list(_ASB_URL.finditer(text))
-    for i, m in enumerate(urls):
-        # Only between the previous URL and this one: a triple lends its ids to one URL.
-        after = urls[i - 1].end() if i else 0
-        before = urls[i + 1].start() if i + 1 < len(urls) else len(text)
+    seen: set[str] = set()
+    urls: list[re.Match[str]] = []
+    for m in _ASB_URL.finditer(text):
+        if m[0] not in seen:  # a repeat is the same image's token named again
+            seen.add(m[0])
+            urls.append(m)
+    for pos, m in enumerate(urls):
+        # Only between the previous image and this one: a triple lends its ids to one URL.
+        after = urls[pos - 1].end() if pos else 0
+        before = urls[pos + 1].start() if pos + 1 < len(urls) else len(text)
         ids = [t for at, t in triples if after <= at < m.start()]
         if not ids:
             # The /asb/ token is the capability to fetch the image, never an id.
@@ -462,23 +475,20 @@ def _status_frame_images(
             continue
         workflow, project, media = ids[-1]
         size = next((wh for at, wh in sizes if m.end() < at < before), (0, 0))
-        found.setdefault(
-            m[0],
-            (
-                GeneratedImage(
-                    media_name=media,
-                    workflow_id=workflow,
-                    seed=0,
-                    prompt=request.prompt,
-                    model_name_type=None,  # #789: the reply names no model
-                    aspect_ratio=request.aspect.value,
-                    # The bare token redirects to a 512 px preview; ``=s0`` asks for the
-                    # original size.
-                    fife_url=m[0] + "=s0",
-                    dimensions=size,
-                ),
-                project,
+        found[m[0]] = (
+            GeneratedImage(
+                media_name=media,
+                workflow_id=workflow,
+                seed=0,
+                prompt=request.prompt,
+                model_name_type=None,  # #789: the reply names no model
+                aspect_ratio=request.aspect.value,
+                # The bare token redirects to a 512 px preview; ``=s0`` asks for the
+                # original size.
+                fife_url=m[0] + "=s0",
+                dimensions=size,
             ),
+            project,
         )
     return list(found.values())
 
