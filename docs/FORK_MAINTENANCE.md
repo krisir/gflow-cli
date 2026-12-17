@@ -12,6 +12,7 @@
 | 补丁 | 内容 | 何时可以丢弃 |
 |---|---|---|
 | `fix(migrated): read a repeated image URL once in the iFxMud status reply` | iFxMud 完成帧里同一个 `/asb/` URL 每条记录出现 3 次（ids 只在头部、尺寸在第 2 次之后），旧代码按"每次出现"取导致 ids 为空、尺寸 0×0、图生成却认不出 | 上游正式发版包含同等修复后（对齐 issue #1955） |
+| `fix(migrated): drive Flow's agent-settings popover build (2026-12)` | Flow 新版界面：`.settings-trigger-button` 仍隐藏在 DOM 中，Agent 设置改为提示框弹出层 `flow-agent-settings-popover > button.agent-settings-button` + `flow-settings-dialog` 弹窗；旧代码只认 `tune` 按钮，无头生图被判成 selector drift。现识别为 agent_only，并适配弹出层内的确认开关、默认设置弹窗（模型单选、长宽比下拉、数量/思考档位 toggle）、关闭按钮与 Kcr7Ub 保存回读 | 上游支持该界面后 |
 
 ## 安装到本机
 

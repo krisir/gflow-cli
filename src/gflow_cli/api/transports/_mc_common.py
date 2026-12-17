@@ -184,10 +184,13 @@ AGENT_SETTINGS_GEAR = ", ".join(
         ":has(mat-icon:text-is('settings_2'))",
     )
 )
+#: Flow's 2026-12 build moves the Agent settings into a popover opened from the prompt
+#: box (`flow-agent-settings-popover > button.agent-settings-button`).
+AGENT_SETTINGS_POPOVER = "flow-agent-settings-popover button.agent-settings-button"
 #: The agent-only verdict's one presence. Not the 2026-11-20 gear: it also renders on
 #: recoverable accounts in agent mode, and no account without the Agent switch has been seen
 #: on that build, so a gear-only page stays drift (#1387) until one is measured.
-AGENT_ONLY_ANCHOR = AGENT_SETTINGS_TUNE
+AGENT_ONLY_ANCHOR = f"{AGENT_SETTINGS_TUNE}, {AGENT_SETTINGS_POPOVER}"
 #: What `ensure_editor` found: the classic migrated composer, or #799's agent-only one.
 ComposerKind = Literal["classic", "agent_only"]
 #: What :meth:`MigratedComposer._exit_agent_mode` did. `"blocked"` — the chip was there

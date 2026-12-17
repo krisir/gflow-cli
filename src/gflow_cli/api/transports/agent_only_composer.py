@@ -57,6 +57,7 @@ from gflow_cli.api.transports._mc_common import (
     AGENT_PANEL,
     AGENT_PANEL_OPEN,
     AGENT_SETTINGS_GEAR,
+    AGENT_SETTINGS_POPOVER,
     AGENT_SETTINGS_TUNE,
     LISTING_READ_BUDGET_S,
     LISTING_RPC,
@@ -130,16 +131,33 @@ MENU_ITEM = "[role='menuitem']"
 #: and the panel header's `arrow_back` steps back one level.
 UNIFIED_PANE = "flow-unified-settings-view"
 DEFAULTS_PANE = "flow-generation-defaults-view"
+#: Flow's 2026-12 build: the gear opens a popover (`div.agent-settings-popover`) holding the
+#: confirm toggle, the defaults rows and the thinking-mode picker; a row closes the popover
+#: and opens a `flow-settings-dialog` modal whose body is the same `flow-generation-defaults-view`
+#: (model radio group, aspect dropdown, count, resolution and thinking-level toggle groups).
+POPOVER = "div.agent-settings-popover"
+SETTINGS_DIALOG = "flow-settings-dialog"
 UNIFIED_TOGGLE_GROUP = f"{UNIFIED_PANE} mat-button-toggle-group"
 DEFAULTS_TOGGLE_GROUP = f"{DEFAULTS_PANE} mat-button-toggle-group"
 DEFAULTS_ROW: dict[Section, str] = {
-    "image": f"{UNIFIED_PANE} button.image-defaults-row",
-    "video": f"{UNIFIED_PANE} button.video-defaults-row",
+    "image": f"{UNIFIED_PANE} button.image-defaults-row, {POPOVER} button.image-defaults-row",
+    "video": f"{UNIFIED_PANE} button.video-defaults-row, {POPOVER} button.video-defaults-row",
 }
 #: The row's summary, e.g. "Omni 1.2 Flash, 16:9, 1 output" (the image row starts with a 🍌).
 DEFAULTS_ROW_CAPTION = ".defaults-row-caption"
-MODEL_OPTION = f"{DEFAULTS_PANE} flow-radio-group.model-radio-group label.radio-option"
+MODEL_OPTION = f"{DEFAULTS_PANE} label.radio-option"
 MODEL_OPTION_SELECTED = f"{MODEL_OPTION}.radio-option-selected"
+#: The 2026-12 build renders aspect as a menu button instead of crop-ligature radios.
+ASPECT_TRIGGER = f"{DEFAULTS_PANE} button.aspect-ratio-menu-trigger"
+ASPECT_MENU_ITEM = "button[role='menuitemradio']"
+ASPECT_LABEL_BY_LIGATURE: dict[str, str] = {
+    "crop_16_9": "16:9",
+    "crop_9_16": "9:16",
+    "crop_square": "1:1",
+    "crop_landscape": "4:3",
+    "crop_portrait": "3:4",
+}
+_ASPECT_RATIO_RE = re.compile(r"\d+:\d+")
 #: The model's name; a retirement note sits beside it in `.radio-option-caption`.
 MODEL_OPTION_LABEL = ".radio-option-label"
 #: The pane's save: one batchexecute `Kcr7Ub` per click, carrying the whole section (model,
@@ -279,6 +297,8 @@ class DefaultsSnapshot:
     model_text: str
     confirm_value: str = "1"
     thinking_index: int = -1
+    #: The 2026-12 build's aspect dropdown shows a ratio label ("3:4"), not a radio index.
+    aspect_text: str = ""
 
 
 def compose_image_directive(prompt: str, count: int, aspect_label: str) -> str:
@@ -797,13 +817,23 @@ class _AgentSettingsMixin:
 
     # --- Agent settings on Flow's 2026-11-20 build (#1387) -----------------------------------
 
+    async def _is_popover_build(self, page: Page) -> bool:
+        """Flow's 2026-12 build: Agent settings open as a popover from the prompt box."""
+        try:
+            return bool(await page.locator("flow-agent-settings-popover").count())
+        except (AttributeError, PlaywrightError):  # test doubles / unreadable page
+            return False
+
     async def _is_unified(self, page: Page) -> bool:
         """Is this page's Agent settings the 2026-11-20 build's? The 2026-09-15 pane or its
         `tune` opener wins when present, so a page on the older build keeps its own path."""
         if await page.locator(f"{PANE}, {SETTINGS_BUTTON}").count():
             return False
         return bool(
-            await page.locator(f"{UNIFIED_PANE}, {DEFAULTS_PANE}, {AGENT_SETTINGS_GEAR}").count()
+            await page.locator(
+                f"{UNIFIED_PANE}, {DEFAULTS_PANE}, {AGENT_SETTINGS_GEAR}, "
+                "flow-agent-settings-popover"
+            ).count()
         )
 
     async def _back_from(self, page: Page, pane: str) -> None:
@@ -816,6 +846,74 @@ class _AgentSettingsMixin:
                 detail=f"agent-only composer: {pane} did not close on its back arrow"
             ) from exc
 
+    @staticmethod
+    async def _close_settings_dialog(page: Page) -> None:
+        """Close the 2026-12 settings dialog via its own close button, Escape as fallback."""
+        visible = page.locator(f"{SETTINGS_DIALOG}:visible")
+        if not await visible.count():
+            return
+        dialog = visible.first
+        close = dialog.locator(
+            "button.settings-icon-button:has(mat-icon:text-is('close'))"
+        )
+        try:
+            if await close.count() == 1:
+                await close.first.click(timeout=4000)
+            else:
+                await page.keyboard.press("Escape")
+            await dialog.wait_for(state="hidden", timeout=int(PANE_S * 1000))
+        except PlaywrightError:
+            # The dialog can swallow the first Escape while a menu or focus trap is up.
+            try:
+                await page.keyboard.press("Escape")
+                await dialog.wait_for(state="hidden", timeout=int(PANE_S * 1000))
+            except PlaywrightError as exc2:
+                raise UiSelectorDriftError(
+                    detail=(
+                        "agent-only composer: the settings dialog "
+                        f"({SETTINGS_DIALOG}) did not close: {exc2}"
+                    )
+                ) from exc2
+
+    @staticmethod
+    async def _close_settings_popover(page: Page) -> None:
+        """Close the 2026-12 Agent-settings popover if it is visible."""
+        visible = page.locator(f"{POPOVER}:visible")
+        if not await visible.count():
+            return
+        popover = visible.first
+        try:
+            await page.keyboard.press("Escape")
+            await popover.wait_for(state="hidden", timeout=int(PANE_S * 1000))
+        except PlaywrightError as exc:
+            raise UiSelectorDriftError(
+                detail=f"agent-only composer: Agent settings ({POPOVER}) did not close"
+            ) from exc
+
+    async def _open_popover(self, page: Page) -> None:
+        """Open the 2026-12 Agent-settings popover, closing the defaults dialog first if open."""
+        await self._close_settings_dialog(page)
+        visible_popover = page.locator(f"{POPOVER}:visible")
+        if await visible_popover.count():
+            return
+        popover = page.locator(POPOVER).first
+        buttons = page.locator(AGENT_SETTINGS_POPOVER)
+        visible = [i for i in range(await buttons.count()) if await buttons.nth(i).is_visible()]
+        if len(visible) != 1:
+            raise UiSelectorDriftError(
+                detail=(
+                    f"agent-only composer: {len(visible)} visible Agent settings buttons "
+                    f"({AGENT_SETTINGS_POPOVER}), so none was clicked"
+                )
+            )
+        await _click(buttons.nth(visible[0]), "the Agent settings button", timeout_ms=5000)
+        try:
+            await popover.wait_for(state="visible", timeout=int(PANE_S * 1000))
+        except PlaywrightError as exc:
+            raise UiSelectorDriftError(
+                detail=f"agent-only composer: Agent settings ({POPOVER}) did not open"
+            ) from exc
+
     async def _open_unified(self, page: Page) -> None:
         """Open Agent settings at its first level, from whichever gear is showing.
 
@@ -823,6 +921,9 @@ class _AgentSettingsMixin:
         while it is closed (Flow remembers which, and a closed panel is not in the DOM).
         Exactly one must be visible: #1273's rule, several matches is a miss, never a guess.
         """
+        if await self._is_popover_build(page):
+            await self._open_popover(page)
+            return
         if await page.locator(DEFAULTS_PANE).first.is_visible():
             await self._back_from(page, DEFAULTS_PANE)
         if await page.locator(UNIFIED_PANE).first.is_visible():
@@ -858,8 +959,22 @@ class _AgentSettingsMixin:
                 detail=f"agent-only composer: the {section} defaults ({DEFAULTS_PANE}) did not open"
             ) from exc
 
+    async def _leave_popover_build(self, page: Page) -> None:
+        """Close the 2026-12 settings dialog/popover and get back to the prompt box."""
+        await self._close_settings_dialog(page)
+        await self._close_settings_popover(page)
+        try:
+            await page.locator(EDITOR).last.wait_for(state="visible", timeout=int(PANE_S * 1000))
+        except PlaywrightError as exc:
+            raise UiSelectorDriftError(
+                detail="agent-only composer: the prompt box did not come back after Agent settings"
+            ) from exc
+
     async def _leave_unified(self, page: Page) -> None:
         """Back out to the chat, where the run types its directive."""
+        if await self._is_popover_build(page):
+            await self._leave_popover_build(page)
+            return
         if await page.locator(DEFAULTS_PANE).first.is_visible():
             await self._back_from(page, DEFAULTS_PANE)
         if await page.locator(UNIFIED_PANE).first.is_visible():
@@ -871,9 +986,15 @@ class _AgentSettingsMixin:
                 detail="agent-only composer: the prompt box did not come back after Agent settings"
             ) from exc
 
+    async def _confirm_group(self, page: Page) -> str:
+        """Selector of the group that holds the confirm-before-generating toggle."""
+        if await self._is_popover_build(page):
+            return f"{POPOVER} mat-button-toggle-group"
+        return UNIFIED_TOGGLE_GROUP
+
     async def _unified_confirm_value(self, page: Page) -> str:
         """The confirm choice's value, or "" when it cannot be read."""
-        index = await self._checked_index(page, 0, groups=UNIFIED_TOGGLE_GROUP)
+        index = await self._checked_index(page, 0, groups=await self._confirm_group(page))
         for value, position in _UNIFIED_CONFIRM_INDEX.items():
             if index == position:
                 return value
@@ -881,7 +1002,11 @@ class _AgentSettingsMixin:
 
     async def _set_unified_confirm(self, page: Page, value: str) -> bool:
         return await self._check_radio(
-            page, 0, _UNIFIED_CONFIRM_INDEX[value], "confirm", groups=UNIFIED_TOGGLE_GROUP
+            page,
+            0,
+            _UNIFIED_CONFIRM_INDEX[value],
+            "confirm",
+            groups=await self._confirm_group(page),
         )
 
     async def _unified_model(self, page: Page) -> str:
@@ -939,8 +1064,59 @@ class _AgentSettingsMixin:
         log.info("migrated.agent_only.model_selected", section=section, model=offered[hits[0]])
         return True
 
+    @staticmethod
+    async def _aspect_text(page: Page) -> str:
+        """The 2026-12 aspect dropdown's own label ("16:9"), or "" when unreadable."""
+        trigger = page.locator(ASPECT_TRIGGER).first
+        if not await trigger.count():
+            return ""
+        try:
+            raw = await trigger.inner_text()
+        except PlaywrightError:
+            return ""
+        found = _ASPECT_RATIO_RE.search(raw)
+        return found.group(0) if found else ""
+
+    async def _set_aspect_label(self, page: Page, label: str) -> bool:
+        """Pick the 2026-12 aspect dropdown's entry for ``label``; True when clicked."""
+        if await self._aspect_text(page) == label:
+            return False
+        await _click(page.locator(ASPECT_TRIGGER).first, "the aspect-ratio menu")
+        items = page.locator(ASPECT_MENU_ITEM)
+        try:
+            await items.first.wait_for(state="visible", timeout=5000)
+        except PlaywrightError as exc:
+            raise UiSelectorDriftError(
+                detail=f"agent-only composer: the aspect menu ({ASPECT_MENU_ITEM}) did not open"
+            ) from exc
+        texts = [" ".join(t.split()) for t in await items.all_inner_texts()]
+        hits = [i for i, text in enumerate(texts) if text.split()[:1] == [label]]
+        if len(hits) != 1:
+            await page.keyboard.press("Escape")
+            raise ConfigurationError(
+                detail=(
+                    f"aspect {label!r} matched {len(hits)} entries in the Aspect-settings menu; "
+                    f"offered: {', '.join(texts)}"
+                )
+            )
+        await _click(items.nth(hits[0]), f"the aspect {label!r}")
+        deadline = time.monotonic() + RADIO_SETTLE_S
+        while await self._aspect_text(page) != label:
+            if time.monotonic() >= deadline:
+                raise UiSelectorDriftError(
+                    detail=(
+                        f"agent-only composer: chose aspect {label!r} "
+                        "but the dropdown did not change"
+                    )
+                )
+            await asyncio.sleep(0.1)
+        return True
+
     async def _aspect_label(self, page: Page, ligature: str) -> str:
         """The ``ligature`` radio's own text ("16:9") while it is checked, else ""."""
+        if await self._is_popover_build(page):
+            want = ASPECT_LABEL_BY_LIGATURE.get(ligature, "")
+            return want if want and await self._aspect_text(page) == want else ""
         checked = (
             page.locator(DEFAULTS_TOGGLE_GROUP)
             .nth(0)
@@ -991,6 +1167,15 @@ class _AgentSettingsMixin:
         return text
 
     async def _set_aspect_and_count(self, page: Page, aspect_ligature: str, count: int) -> bool:
+        if await self._is_popover_build(page):
+            # 2026-12 dialog: aspect is a dropdown, count is the first toggle group.
+            clicked = await self._set_aspect_label(
+                page, ASPECT_LABEL_BY_LIGATURE.get(aspect_ligature, "")
+            )
+            return (
+                await self._check_radio(page, 0, count - 1, "count", groups=DEFAULTS_TOGGLE_GROUP)
+                or clicked
+            )
         clicked = await self._check_radio(
             page, 0, aspect_ligature, "aspect", groups=DEFAULTS_TOGGLE_GROUP
         )
@@ -1032,10 +1217,21 @@ class _AgentSettingsMixin:
         await self._open_defaults(page, section)
         want_think = section == "image" and thinking_level is not None
         has_think_before = want_think and await page.locator(DEFAULTS_TOGGLE_GROUP).count() >= 3
+        popover_build = await self._is_popover_build(page)
+        aspect_index = -1
+        aspect_text = ""
+        count_index = -1
+        if popover_build:
+            # 2026-12 dialog: no aspect toggle group; count is the first group.
+            aspect_text = await self._aspect_text(page)
+            count_index = await self._checked_index(page, 0, groups=DEFAULTS_TOGGLE_GROUP)
+        else:
+            aspect_index = await self._checked_index(page, 0, groups=DEFAULTS_TOGGLE_GROUP)
+            count_index = await self._checked_index(page, 1, groups=DEFAULTS_TOGGLE_GROUP)
         snapshot = DefaultsSnapshot(
             section=section,
-            aspect_index=await self._checked_index(page, 0, groups=DEFAULTS_TOGGLE_GROUP),
-            count_index=await self._checked_index(page, 1, groups=DEFAULTS_TOGGLE_GROUP),
+            aspect_index=aspect_index,
+            count_index=count_index,
             model_text=await self._unified_model(page),
             confirm_value=confirm_value,
             thinking_index=(
@@ -1043,12 +1239,13 @@ class _AgentSettingsMixin:
                 if has_think_before
                 else -1
             ),
+            aspect_text=aspect_text,
         )
         checks = (
             ("confirm", bool(confirm_value)),
             ("model", bool(snapshot.model_text)),
-            ("aspect", snapshot.aspect_index >= 0),
-            ("count", snapshot.count_index >= 0),
+            ("aspect", bool(aspect_text) if popover_build else aspect_index >= 0),
+            ("count", count_index >= 0),
             *(("thinking_level", snapshot.thinking_index >= 0) for _ in (1,) if has_think_before),
         )
         for name, readable in checks:
@@ -1071,11 +1268,17 @@ class _AgentSettingsMixin:
                 await self._open_unified(page)
                 if confirm != "account":
                     clicked |= await self._set_unified_confirm(page, _CONFIRM_VALUE[confirm])
+                if popover_build:
+                    # The popover's summary row is rendered from the save replies; wait for
+                    # the queue to drain before reading it back, or a fast reopen shows the
+                    # values from before the last click.
+                    await saves.settled(f"applying the {section} defaults", clicked=clicked)
                 row = await self._verify_row(
                     page, section, model=chosen, aspect=aspect, count=count
                 )
                 await self._leave_unified(page)
-                await saves.settled(f"applying the {section} defaults", clicked=clicked)
+                if not popover_build:
+                    await saves.settled(f"applying the {section} defaults", clicked=clicked)
             except BaseException:  # a cancel too: every click here is already saved
                 await self._rollback_unified(page, snapshot, saves)
                 raise
@@ -1122,16 +1325,25 @@ class _AgentSettingsMixin:
             if snapshot.confirm_value in _UNIFIED_CONFIRM_INDEX:
                 clicked = await self._set_unified_confirm(page, snapshot.confirm_value)
             await self._open_defaults(page, snapshot.section)
+            popover_build = await self._is_popover_build(page)
             # The model first: switching it can put the aspect and count back to its own.
             clicked |= await self._choose_unified_model(page, snapshot.section, snapshot.model_text)
-            if snapshot.aspect_index >= 0:
-                clicked |= await self._check_radio(
-                    page, 0, snapshot.aspect_index, "aspect", groups=DEFAULTS_TOGGLE_GROUP
-                )
-            if snapshot.count_index >= 0:
-                clicked |= await self._check_radio(
-                    page, 1, snapshot.count_index, "count", groups=DEFAULTS_TOGGLE_GROUP
-                )
+            if popover_build:
+                if snapshot.aspect_text:
+                    clicked |= await self._set_aspect_label(page, snapshot.aspect_text)
+                if snapshot.count_index >= 0:
+                    clicked |= await self._check_radio(
+                        page, 0, snapshot.count_index, "count", groups=DEFAULTS_TOGGLE_GROUP
+                    )
+            else:
+                if snapshot.aspect_index >= 0:
+                    clicked |= await self._check_radio(
+                        page, 0, snapshot.aspect_index, "aspect", groups=DEFAULTS_TOGGLE_GROUP
+                    )
+                if snapshot.count_index >= 0:
+                    clicked |= await self._check_radio(
+                        page, 1, snapshot.count_index, "count", groups=DEFAULTS_TOGGLE_GROUP
+                    )
             if snapshot.thinking_index >= 0:
                 clicked |= await self._check_radio(
                     page, 2, snapshot.thinking_index, "thinking_level", groups=DEFAULTS_TOGGLE_GROUP
@@ -1398,6 +1610,9 @@ class AgentOnlyComposer(_AgentSettingsMixin):
         #1388 closes the panel before the agent-only verdict, so a genuinely agent-only page
         reaches the driver closed. On that build a closed panel with no open control is drift;
         an older build's page without the control is left as it is."""
+        if await self._is_popover_build(page):
+            # 2026-12 build: the chat lives in the prompt box itself; no separate panel.
+            return
         panel = page.locator(AGENT_PANEL).first
         if await panel.is_visible():
             return
